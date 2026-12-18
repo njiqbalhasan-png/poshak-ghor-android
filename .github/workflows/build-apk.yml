@@ -1,5 +1,5 @@
 
-name: Build POSHAK GHOR Android APK
+name: Build POSHAK GHOR Android APK # v1.3 download and share support
 
 on:
   workflow_dispatch:
