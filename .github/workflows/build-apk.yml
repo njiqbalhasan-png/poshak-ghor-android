@@ -104,7 +104,7 @@ jobs:
               compileSdk 35
 
               defaultConfig {
-                  applicationId 'com.poshakghor.app'
+                  applicationId 'com.poshakghor.app.v11'
                   minSdk 23
                   targetSdk 28
                   versionCode 2
