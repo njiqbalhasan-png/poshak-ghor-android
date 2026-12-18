@@ -70,6 +70,12 @@ jobs:
           )
           PY
 
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          EOF
+
           cat > settings.gradle <<'EOF'
           pluginManagement {
               repositories {
@@ -218,16 +224,22 @@ jobs:
           import android.os.Build;
           import android.os.Handler;
           import android.os.Looper;
+          import android.content.ClipData;
+          import android.media.MediaScannerConnection;
+          import android.util.Base64;
           import androidx.core.content.FileProvider;
           import java.io.*;
           import java.net.*;
+          import java.util.Locale;
 
           public class MainActivity extends Activity {
               WebView webView;
               ValueCallback<Uri[]> uploadCallback;
               static final int FILE_REQUEST = 1001;
               static final int STORAGE_REQUEST = 1002;
-              String pendingDownloadUrl;
+              String pendingDownloadUrl, pendingUserAgent, pendingMime;
+              byte[] pendingImageBytes;
+              String pendingImageName, pendingImageMime;
 
               @Override public void onCreate(Bundle state) {
                   super.onCreate(state);
@@ -244,12 +256,47 @@ jobs:
                   webView.setWebViewClient(new WebViewClient() {
                       @Override public void onPageFinished(WebView view, String url) {
                           super.onPageFinished(view, url);
-                          String js = "(function(){if(window.__pgShare)return;window.__pgShare=true;"
+                          String js = "(function(){"
+                              + "if(window.__pgNativeFix)return;window.__pgNativeFix=true;"
                               + "try{Object.defineProperty(navigator,'share',{configurable:true,value:function(d){"
-                              + "if(d&&d.url){PoshakNative.shareImage(String(d.url));return Promise.resolve();}"
-                              + "PoshakNative.shareText((d&&d.title?d.title+' ':'')+(d&&d.text?d.text:''));return Promise.resolve();"
-                              + "}});}catch(e){}})();";
+                              + "d=d||{};"
+                              + "if(d.files&&d.files.length){var f=d.files[0];var rd=new FileReader();"
+                              + "rd.onload=function(){PoshakNative.shareImageData(String(rd.result),String(f.name||'catalog-image'),String(f.type||'image/jpeg'));};"
+                              + "rd.readAsDataURL(f);return Promise.resolve();}"
+                              + "if(d.url){PoshakNative.shareImage(String(d.url));return Promise.resolve();}"
+                              + "PoshakNative.shareText((d.title?d.title+' ':'')+(d.text||''));return Promise.resolve();"
+                              + "}});}catch(e){}"
+                              + "document.addEventListener('click',function(e){"
+                              + "var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;"
+                              + "if(!a)return;var h=a.href||'';"
+                              + "if(h.indexOf('blob:')!==0&&h.indexOf('data:')!==0)return;"
+                              + "e.preventDefault();e.stopImmediatePropagation();"
+                              + "fetch(h).then(function(r){return r.blob();}).then(function(b){"
+                              + "var rd=new FileReader();rd.onload=function(){PoshakNative.saveImageData(String(rd.result),String(a.download||'poshak-image'),String(b.type||'image/jpeg'));};"
+                              + "rd.readAsDataURL(b);}).catch(function(){ });"
+                              + "},true);"
+                              + "})();";
                           view.evaluateJavascript(js, null);
+                      }
+
+                      @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          Uri uri = request.getUrl();
+                          if (uri != null && "tel".equalsIgnoreCase(uri.getScheme())) {
+                              try { startActivity(new Intent(Intent.ACTION_DIAL, uri)); }
+                              catch (Exception ignored) { }
+                              return true;
+                          }
+                          return false;
+                      }
+
+                      @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                          Uri uri = Uri.parse(url);
+                          if ("tel".equalsIgnoreCase(uri.getScheme())) {
+                              try { startActivity(new Intent(Intent.ACTION_DIAL, uri)); }
+                              catch (Exception ignored) { }
+                              return true;
+                          }
+                          return false;
                       }
                   });
 
@@ -266,20 +313,39 @@ jobs:
                           intent.addCategory(Intent.CATEGORY_OPENABLE);
                           intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                           try { startActivityForResult(intent, FILE_REQUEST); }
-                          catch (Exception e) { uploadCallback.onReceiveValue(null); uploadCallback = null; }
+                          catch (Exception e) {
+                              uploadCallback.onReceiveValue(null);
+                              uploadCallback = null;
+                          }
                           return true;
                       }
                   });
                   webView.loadUrl("https://magnificent-snickerdoodle-41bc18.netlify.app/");
               }
 
+              private boolean isHttpUrl(String value) {
+                  if (value == null) return false;
+                  String scheme = Uri.parse(value).getScheme();
+                  return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
+              }
+
               private void beginDownload(String url, String agent, String mime) {
+                  if (!isHttpUrl(url)) {
+                      android.widget.Toast.makeText(this, "এই ছবিটি সরাসরি ডাউনলোড করা যাচ্ছে না", android.widget.Toast.LENGTH_LONG).show();
+                      return;
+                  }
                   if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(
                           android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                       pendingDownloadUrl = url;
+                      pendingUserAgent = agent;
+                      pendingMime = mime;
                       requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_REQUEST);
                       return;
                   }
+                  enqueueDownload(url, agent, mime);
+              }
+
+              private void enqueueDownload(String url, String agent, String mime) {
                   try {
                       DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
                       req.setTitle("POSHAK GHOR - ক্যাটালগ ছবি");
@@ -287,11 +353,12 @@ jobs:
                       req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                       String cookie = CookieManager.getInstance().getCookie(url);
                       if (cookie != null) req.addRequestHeader("Cookie", cookie);
-                      if (agent != null) req.addRequestHeader("User-Agent", agent);
+                      if (agent != null && !agent.isEmpty()) req.addRequestHeader("User-Agent", agent);
                       req.addRequestHeader("Referer", "https://magnificent-snickerdoodle-41bc18.netlify.app/");
-                      if (mime != null) req.setMimeType(mime);
+                      if (mime != null && !mime.isEmpty()) req.setMimeType(mime);
+                      String ext = mime != null && mime.toLowerCase(Locale.ROOT).contains("png") ? ".png" : ".jpg";
                       req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                          "POSHAK-GHOR-" + System.currentTimeMillis() + ".jpg");
+                          "POSHAK-GHOR-" + System.currentTimeMillis() + ext);
                       ((DownloadManager)getSystemService(DOWNLOAD_SERVICE)).enqueue(req);
                       android.widget.Toast.makeText(this, "ডাউনলোড শুরু হয়েছে", android.widget.Toast.LENGTH_SHORT).show();
                   } catch (Exception e) {
@@ -300,13 +367,76 @@ jobs:
                   }
               }
 
+              private String safeName(String name, String fallback) {
+                  String n = name == null ? fallback : name.replaceAll("[^a-zA-Z0-9._-]", "_");
+                  if (n == null || n.trim().isEmpty()) n = fallback;
+                  if (!n.contains(".")) n += ".jpg";
+                  return n;
+              }
+
+              private byte[] decodeDataUrl(String dataUrl) throws Exception {
+                  int comma = dataUrl == null ? -1 : dataUrl.indexOf(',');
+                  if (comma < 0) throw new Exception("ছবির ডেটা পাওয়া যায়নি");
+                  return Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT);
+              }
+
+              private void saveImageBytes(byte[] bytes, String name, String mime) {
+                  try {
+                      File folder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                      if (!folder.exists() && !folder.mkdirs()) throw new IOException("Downloads ফোল্ডার তৈরি হয়নি");
+                      File file = new File(folder, safeName(name, "POSHAK-GHOR-" + System.currentTimeMillis()));
+                      try (FileOutputStream out = new FileOutputStream(file)) { out.write(bytes); }
+                      MediaScannerConnection.scanFile(this, new String[]{file.getAbsolutePath()},
+                          new String[]{mime == null ? "image/jpeg" : mime}, null);
+                      android.widget.Toast.makeText(this, "ছবি Downloads ফোল্ডারে সেভ হয়েছে", android.widget.Toast.LENGTH_LONG).show();
+                  } catch (Exception e) {
+                      android.widget.Toast.makeText(this, "ছবি সেভ করা যায়নি: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              private void requestImageSave(byte[] bytes, String name, String mime) {
+                  runOnUiThread(() -> {
+                      if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(
+                              android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                          pendingImageBytes = bytes;
+                          pendingImageName = name;
+                          pendingImageMime = mime;
+                          requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_REQUEST);
+                      } else {
+                          saveImageBytes(bytes, name, mime);
+                      }
+                  });
+              }
+
+              private void shareImageFile(File file, String mime) {
+                  try {
+                      Uri uri = FileProvider.getUriForFile(this,
+                          "com.poshakghor.app.v11.fileprovider", file);
+                      Intent send = new Intent(Intent.ACTION_SEND);
+                      send.setType(mime != null && mime.startsWith("image/") ? mime : "image/*");
+                      send.putExtra(Intent.EXTRA_STREAM, uri);
+                      send.setClipData(ClipData.newUri(getContentResolver(), "POSHAK GHOR image", uri));
+                      send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      startActivity(Intent.createChooser(send, "ছবি শেয়ার করুন"));
+                  } catch (Exception e) {
+                      android.widget.Toast.makeText(this, "ছবি শেয়ার করা যায়নি: " + e.getMessage(),
+                          android.widget.Toast.LENGTH_LONG).show();
+                  }
+              }
+
               private class NativeBridge {
                   @JavascriptInterface public void shareImage(String imageUrl) {
+                      if (!isHttpUrl(imageUrl)) {
+                          runOnUiThread(() -> android.widget.Toast.makeText(MainActivity.this,
+                              "ছবির লিংকটি সঠিক নয়", android.widget.Toast.LENGTH_LONG).show());
+                          return;
+                      }
                       new Thread(() -> {
                           try {
                               HttpURLConnection con = (HttpURLConnection)new URL(imageUrl).openConnection();
                               con.setConnectTimeout(20000);
                               con.setReadTimeout(30000);
+                              con.setInstanceFollowRedirects(true);
                               con.setRequestProperty("User-Agent", "Mozilla/5.0");
                               String cookie = CookieManager.getInstance().getCookie(imageUrl);
                               if (cookie != null) con.setRequestProperty("Cookie", cookie);
@@ -314,50 +444,87 @@ jobs:
                               int code = con.getResponseCode();
                               if (code < 200 || code >= 300) throw new Exception("সার্ভার অনুমতি দেয়নি: " + code);
                               String type = con.getContentType();
+                              if (type == null || !type.startsWith("image/")) type = "image/jpeg";
                               File dir = new File(getCacheDir(), "shared_images");
-                              dir.mkdirs();
-                              File outFile = new File(dir, "poshak-" + System.currentTimeMillis()
-                                  + ((type != null && type.contains("png")) ? ".png" : ".jpg"));
+                              if (!dir.exists() && !dir.mkdirs()) throw new IOException("Cache ফোল্ডার তৈরি হয়নি");
+                              String ext = type.toLowerCase(Locale.ROOT).contains("png") ? ".png" :
+                                  (type.toLowerCase(Locale.ROOT).contains("webp") ? ".webp" : ".jpg");
+                              File outFile = new File(dir, "poshak-" + System.currentTimeMillis() + ext);
                               try (InputStream in = con.getInputStream(); FileOutputStream out = new FileOutputStream(outFile)) {
                                   byte[] buf = new byte[8192]; int n;
-                                  while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                              }
-                              con.disconnect();
-                              Uri uri = FileProvider.getUriForFile(MainActivity.this,
-                                  "com.poshakghor.app.v11.fileprovider", outFile);
-                              Intent send = new Intent(Intent.ACTION_SEND);
-                              send.setType(type != null && type.startsWith("image/") ? type : "image/*");
-                              send.putExtra(Intent.EXTRA_STREAM, uri);
-                              send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                              new Handler(Looper.getMainLooper()).post(() ->
-                                  startActivity(Intent.createChooser(send, "ছবি শেয়ার করুন")));
+                                  while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                              } finally { con.disconnect(); }
+                              String finalType = type;
+                              runOnUiThread(() -> shareImageFile(outFile, finalType));
                           } catch (Exception e) {
-                              new Handler(Looper.getMainLooper()).post(() ->
-                                  android.widget.Toast.makeText(MainActivity.this,
-                                      "ছবি শেয়ার করা যায়নি: " + e.getMessage(),
-                                      android.widget.Toast.LENGTH_LONG).show());
+                              runOnUiThread(() -> android.widget.Toast.makeText(MainActivity.this,
+                                  "ছবি শেয়ার করা যায়নি: " + e.getMessage(),
+                                  android.widget.Toast.LENGTH_LONG).show());
                           }
                       }).start();
                   }
+
+                  @JavascriptInterface public void shareImageData(String dataUrl, String filename, String mime) {
+                      try {
+                          byte[] bytes = decodeDataUrl(dataUrl);
+                          File dir = new File(getCacheDir(), "shared_images");
+                          if (!dir.exists() && !dir.mkdirs()) throw new IOException("Cache ফোল্ডার তৈরি হয়নি");
+                          String type = mime != null && mime.startsWith("image/") ? mime : "image/jpeg";
+                          String ext = type.contains("png") ? ".png" : (type.contains("webp") ? ".webp" : ".jpg");
+                          File file = new File(dir, "poshak-" + System.currentTimeMillis() + ext);
+                          try (FileOutputStream out = new FileOutputStream(file)) { out.write(bytes); }
+                          String finalType = type;
+                          runOnUiThread(() -> shareImageFile(file, finalType));
+                      } catch (Exception e) {
+                          runOnUiThread(() -> android.widget.Toast.makeText(MainActivity.this,
+                              "ছবি শেয়ার করা যায়নি: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show());
+                      }
+                  }
+
+                  @JavascriptInterface public void saveImageData(String dataUrl, String filename, String mime) {
+                      try {
+                          byte[] bytes = decodeDataUrl(dataUrl);
+                          requestImageSave(bytes, filename, mime);
+                      } catch (Exception e) {
+                          runOnUiThread(() -> android.widget.Toast.makeText(MainActivity.this,
+                              "ছবি ডাউনলোড করা যায়নি: " + e.getMessage(), android.widget.Toast.LENGTH_LONG).show());
+                      }
+                  }
+
                   @JavascriptInterface public void shareText(String text) {
-                      Intent send = new Intent(Intent.ACTION_SEND);
-                      send.setType("text/plain");
-                      send.putExtra(Intent.EXTRA_TEXT, text);
-                      startActivity(Intent.createChooser(send, "শেয়ার করুন"));
+                      runOnUiThread(() -> {
+                          Intent send = new Intent(Intent.ACTION_SEND);
+                          send.setType("text/plain");
+                          send.putExtra(Intent.EXTRA_TEXT, text);
+                          startActivity(Intent.createChooser(send, "শেয়ার করুন"));
+                      });
                   }
               }
 
               @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
                   super.onRequestPermissionsResult(requestCode, permissions, results);
-                  if (requestCode == STORAGE_REQUEST && results.length > 0
-                          && results[0] == PackageManager.PERMISSION_GRANTED && pendingDownloadUrl != null) {
-                      String url = pendingDownloadUrl;
-                      pendingDownloadUrl = null;
-                      beginDownload(url, null, "image/jpeg");
-                  } else if (requestCode == STORAGE_REQUEST) {
-                      pendingDownloadUrl = null;
-                      android.widget.Toast.makeText(this, "ছবি সেভ করতে Storage permission দিন",
-                          android.widget.Toast.LENGTH_LONG).show();
+                  if (requestCode == STORAGE_REQUEST) {
+                      boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+                      if (granted) {
+                          if (pendingDownloadUrl != null) {
+                              String url = pendingDownloadUrl, agent = pendingUserAgent, mime = pendingMime;
+                              pendingDownloadUrl = pendingUserAgent = pendingMime = null;
+                              enqueueDownload(url, agent, mime);
+                          }
+                          if (pendingImageBytes != null) {
+                              byte[] bytes = pendingImageBytes;
+                              String name = pendingImageName, mime = pendingImageMime;
+                              pendingImageBytes = null;
+                              pendingImageName = pendingImageMime = null;
+                              saveImageBytes(bytes, name, mime);
+                          }
+                      } else {
+                          pendingDownloadUrl = pendingUserAgent = pendingMime = null;
+                          pendingImageBytes = null;
+                          pendingImageName = pendingImageMime = null;
+                          android.widget.Toast.makeText(this, "ছবি সেভ করতে Storage permission দিন",
+                              android.widget.Toast.LENGTH_LONG).show();
+                      }
                   }
               }
 
@@ -367,7 +534,7 @@ jobs:
                       Uri[] results = null;
                       if (resultCode == RESULT_OK && data != null) {
                           if (data.getClipData() != null) {
-                              android.content.ClipData clip = data.getClipData();
+                              ClipData clip = data.getClipData();
                               results = new Uri[clip.getItemCount()];
                               for (int i = 0; i < clip.getItemCount(); i++) results[i] = clip.getItemAt(i).getUri();
                           } else if (data.getData() != null) results = new Uri[]{data.getData()};
@@ -382,9 +549,7 @@ jobs:
                   else super.onBackPressed();
               }
           }
-          EOF
-
-      - name: Build APK
+          EOFame: Build APK
         run: gradle assembleDebug
 
       - name: Upload APK
