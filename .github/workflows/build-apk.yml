@@ -549,7 +549,9 @@ jobs:
                   else super.onBackPressed();
               }
           }
-          EOFame: Build APK
+          EOF
+
+      - name: Build APK
         run: gradle assembleDebug
 
       - name: Upload APK
