@@ -351,7 +351,7 @@ jobs:
                       req.setTitle("POSHAK GHOR - ক্যাটালগ ছবি");
                       req.setDescription("ছবি ডাউনলোড হচ্ছে");
                       req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                      String cookie = CookieManager.getInstance().getCookie(url);
+                      String cookie = android.webkit.CookieManager.getInstance().getCookie(url);
                       if (cookie != null) req.addRequestHeader("Cookie", cookie);
                       if (agent != null && !agent.isEmpty()) req.addRequestHeader("User-Agent", agent);
                       req.addRequestHeader("Referer", "https://magnificent-snickerdoodle-41bc18.netlify.app/");
@@ -438,7 +438,7 @@ jobs:
                               con.setReadTimeout(30000);
                               con.setInstanceFollowRedirects(true);
                               con.setRequestProperty("User-Agent", "Mozilla/5.0");
-                              String cookie = CookieManager.getInstance().getCookie(imageUrl);
+                              String cookie = android.webkit.CookieManager.getInstance().getCookie(imageUrl);
                               if (cookie != null) con.setRequestProperty("Cookie", cookie);
                               con.setRequestProperty("Referer", "https://magnificent-snickerdoodle-41bc18.netlify.app/");
                               int code = con.getResponseCode();
