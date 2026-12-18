@@ -107,8 +107,8 @@ jobs:
                   applicationId 'com.poshakghor.app.v11'
                   minSdk 23
                   targetSdk 28
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
           }
           EOF
@@ -229,11 +229,15 @@ jobs:
                           }
                           uploadCallback = callback;
                           Intent intent = params.createIntent();
+                          intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                           try {
                               startActivityForResult(intent, FILE_REQUEST);
                           } catch (Exception e) {
+                              uploadCallback.onReceiveValue(null);
                               uploadCallback = null;
-                              return false;
+                              return true;
                           }
                           return true;
                       }
@@ -250,11 +254,20 @@ jobs:
                   super.onActivityResult(requestCode, resultCode, data);
 
                   if (requestCode == FILE_REQUEST && uploadCallback != null) {
-                      Uri[] result =
-                          WebChromeClient.FileChooserParams.parseResult(
-                              resultCode, data
-                          );
-                      uploadCallback.onReceiveValue(result);
+                      Uri[] results = null;
+                      if (resultCode == RESULT_OK && data != null) {
+                          if (data.getClipData() != null) {
+                              android.content.ClipData clipData = data.getClipData();
+                              int count = clipData.getItemCount();
+                              results = new Uri[count];
+                              for (int i = 0; i < count; i++) {
+                                  results[i] = clipData.getItemAt(i).getUri();
+                              }
+                          } else if (data.getData() != null) {
+                              results = new Uri[] { data.getData() };
+                          }
+                      }
+                      uploadCallback.onReceiveValue(results);
                       uploadCallback = null;
                   }
               }
@@ -276,5 +289,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: POSHAK-GHOR-Android-APK-v1.1
+          name: POSHAK-GHOR-Android-APK-v1.2
           path: app/build/outputs/apk/debug/app-debug.apk
